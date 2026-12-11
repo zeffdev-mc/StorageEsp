@@ -1,8 +1,13 @@
 {
   "type": "preload-native",
-  "name": "Storage ESP",
-  "author": "Raff",
+  "name": "StorageEsp",
+  "author": "juju",
+  "description": "ESP de storages (alpha)",
   "version": "0.1.0",
-  "entry": "libstorageesp.so",
-  "minecraft_versions": []
+  "entry": "libStorageEsp.so",
+  "icon": "icon.png",
+  "overwrite_files": [
+    "icon.png"
+  ],
+  "overwrite_folders": []
 }
