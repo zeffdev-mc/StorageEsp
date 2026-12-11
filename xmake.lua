@@ -15,7 +15,7 @@ add_requires("preloader")
 add_requires("nlohmann_json v3.11.3")
 add_requires("fmt")
 
-target("StorageEsp")
+target("BetterOres")
     set_kind("shared")
     set_languages("c++20")
     set_strip("all")
@@ -27,6 +27,6 @@ target("StorageEsp")
         add_cxflags("-fPIC", "-O2", "-ffunction-sections", "-fdata-sections", "-fexceptions", "-w")
         add_cxxflags("-fno-rtti")
         add_shflags("-Wl,--gc-sections", "-Wl,--hash-style=gnu", "-Wl,-z,max-page-size=16384",
-                    "-Wl,-soname,libStorageEsp.so")
+                    "-Wl,-soname,libBetterOres.so")
         add_links("android", "log")
     end

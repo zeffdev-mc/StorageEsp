@@ -1,10 +1,10 @@
 {
   "type": "preload-native",
-  "name": "StorageEsp",
-  "author": "zplp",
-  "description": "ESP de storages (alpha)",
-  "version": "0.1.0",
-  "entry": "libStorageEsp.so",
+  "name": "BetterOres",
+  "author": "juju",
+  "description": "The Better for your ores.",
+  "version": "0.2.0",
+  "entry": "libBetterOres.so",
   "icon": "icon.png",
   "overwrite_files": [
     "icon.png"
