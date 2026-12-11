@@ -1,7 +1,7 @@
 {
   "type": "preload-native",
   "name": "StorageEsp",
-  "author": "juju",
+  "author": "zplp",
   "description": "ESP de storages (alpha)",
   "version": "0.1.0",
   "entry": "libStorageEsp.so",
