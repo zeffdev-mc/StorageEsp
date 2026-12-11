@@ -1,9 +1,9 @@
-// BetterOres 0.1 ALPHA - ESP de minerios para Minecraft Bedrock 26.70 (LeviLauncher, arm64).
+// BetterOres 0.2 ALPHA - ESP de minerios para Minecraft Bedrock 26.70 (LeviLauncher, arm64).
 //
 // Mostra todos os minerios (normais e deepslate), nether gold, quartzo, ancient debris, netherite block e blocos de
 // minerio (coal/iron/copper/gold/redstone/lapis/diamond/emerald e os raw) atraves de paredes e terreno, com contorno
 // (silhueta 3D) e tracer opcional. Fork do StorageEsp: so mudam nomes, lista de blocos e cores; hooks, signatures e
-// offsets sao os mesmos.
+// offsets sao os mesmos. Inclui a opcao Fullbright (portada do BedrockTools) e raio de 16 a 256 blocos.
 //
 // Como funciona:
 //  * Hooks ja validados na 26.70 (U, D, R1, R2, T) dao camera, ScreenContext e tessellator.
@@ -22,6 +22,7 @@
 #include <pl/Mod.hpp>
 #include <pl/ModMenu.hpp>
 #include <pl/memory/Hook.hpp>
+#include <pl/memory/Signature.hpp>
 
 #include <algorithm>
 #include <array>
@@ -39,6 +40,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <thread>
@@ -168,7 +170,7 @@ void* (*g_dlopenOriginal)(const char*, int) = nullptr;
 std::atomic_bool g_cfgEnabled{true};
 std::atomic_bool g_cfgKind[K_COUNT];
 std::atomic_bool g_cfgTracer{true};
-std::atomic<int> g_cfgRadius{2048};
+std::atomic<int> g_cfgRadius{256};
 std::atomic<int> g_cfgYMax{160};
 
 // estado de render (so a thread de render escreve)
@@ -399,11 +401,83 @@ std::uintptr_t resolveADRP(std::uint32_t* insns, std::size_t count, std::uint32_
     return 0;
 }
 
+// ---------------------------------------------------------------- Fullbright (modulo do BedrockTools)
+// Mesmo metodo e mesma signature do fullbright do BedrockTools: a funcao achada passa a devolver 1000.0f
+// (movz w0,#0x447a,lsl#16 ; fmov s0,w0 ; ret), deixando o brilho no maximo em todo lugar.
+constexpr const char* kFullbrightSig =
+    "? ? ? A9 FD 03 00 91 ? ? ? F9 ? ? ? 52 ? ? ? F9 00 01 3F D6 ? ? ? A8 ? ? ? ? ? ? ? A9 ? ? ? F9 FD 03 00 91 ? ? ? F9 "
+    "F3 03 01 2A ? ? ? 52 ? ? ? F9 00 01 3F D6 E1 03 13 2A ? ? ? F9 ? ? ? A8 ? ? ? ? ? ? ? A9 ? ? ? A9";
+constexpr std::size_t kFbPatchSize = 12;
+
+std::atomic_bool g_cfgFullbright{false};
+std::mutex g_fbMutex;
+void* g_fbTarget = nullptr;
+std::uint8_t g_fbOrig[kFbPatchSize]{};
+bool g_fbPatched = false;
+
+// Igual ao patchMemory do BedrockTools.
+bool patchCode(void* address, const void* data, std::size_t size) {
+    if (!address || !data || size == 0) return false;
+    const long pageSizeValue = sysconf(_SC_PAGESIZE);
+    if (pageSizeValue <= 0) return false;
+    const auto pageSize = static_cast<std::uintptr_t>(pageSizeValue);
+    const auto start = reinterpret_cast<std::uintptr_t>(address);
+    const auto pageStart = start & ~(pageSize - 1);
+    const auto pageEnd = (start + size + pageSize - 1) & ~(pageSize - 1);
+    const auto protectSize = static_cast<std::size_t>(pageEnd - pageStart);
+    if (mprotect(reinterpret_cast<void*>(pageStart), protectSize, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) return false;
+    std::memcpy(address, data, size);
+    __builtin___clear_cache(static_cast<char*>(address), static_cast<char*>(address) + size);
+    mprotect(reinterpret_cast<void*>(pageStart), protectSize, PROT_READ | PROT_EXEC);
+    return true;
+}
+
+// Chamar com g_fbMutex travado.
+void fbApplyLocked(bool on) {
+    if (!g_fbTarget) return;
+    if (on && !g_fbPatched) {
+        static const std::uint8_t patch[kFbPatchSize] = {0x40, 0x8F, 0xA8, 0x52, 0x00, 0x00, 0x27, 0x1E, 0xC0, 0x03, 0x5F, 0xD6};
+        std::memcpy(g_fbOrig, g_fbTarget, kFbPatchSize);
+        if (patchCode(g_fbTarget, patch, kFbPatchSize)) {
+            g_fbPatched = true;
+            logf("fullbright: ligado @%p", g_fbTarget);
+        } else {
+            logf("fullbright: falhou ao aplicar o patch");
+        }
+    } else if (!on && g_fbPatched) {
+        if (patchCode(g_fbTarget, g_fbOrig, kFbPatchSize)) {
+            g_fbPatched = false;
+            logf("fullbright: desligado");
+        }
+    }
+}
+
+void setFullbright(bool on) {
+    g_cfgFullbright.store(on);
+    std::lock_guard<std::mutex> lock(g_fbMutex);
+    fbApplyLocked(on);
+}
+
+void fullbrightResolveThread() {
+    std::vector<std::string> patterns{kFullbrightSig};
+    const auto resolved = pl::memory::resolveSignatures(patterns, "libminecraftpe.so");
+    const auto it = resolved.find(std::string(kFullbrightSig));
+    std::lock_guard<std::mutex> lock(g_fbMutex);
+    if (it != resolved.end() && it->second) {
+        g_fbTarget = reinterpret_cast<void*>(it->second);
+        logf("fullbright: signature achada @%p", g_fbTarget);
+        if (g_cfgFullbright.load()) fbApplyLocked(true);
+    } else {
+        logf("fullbright: signature NAO achada (a opcao nao vai ter efeito nesta versao)");
+    }
+}
+
 // ---------------------------------------------------------------- config / persistencia
 void saveConfig() {
     FILE* f = std::fopen(g_cfgPath.c_str(), "w");
     if (!f) return;
     std::fprintf(f, "enabled=%d\n", g_cfgEnabled.load() ? 1 : 0);
+    std::fprintf(f, "fullbright=%d\n", g_cfgFullbright.load() ? 1 : 0);
     for (int k = 1; k < K_COUNT; ++k) std::fprintf(f, "%s=%d\n", kKindKey[k], g_cfgKind[k].load() ? 1 : 0);
     std::fprintf(f, "distance=%d\nscan_ymax=%d\ntracer=%d\n", g_cfgRadius.load(), g_cfgYMax.load(), g_cfgTracer.load() ? 1 : 0);
     std::fclose(f);
@@ -420,7 +494,8 @@ void loadConfig() {
         if (std::sscanf(line, "%47[^=]=%d", key, &v) != 2) continue;
         const std::string_view name(key);
         if (name == "enabled") g_cfgEnabled.store(v != 0);
-        else if (name == "distance") g_cfgRadius.store(std::clamp(v, 16, 2048));
+        else if (name == "fullbright") g_cfgFullbright.store(v != 0);
+        else if (name == "distance") g_cfgRadius.store(std::clamp(v, 16, 256));
         else if (name == "scan_ymax") g_cfgYMax.store(std::clamp(v, 0, 320));
         else if (name == "tracer") g_cfgTracer.store(v != 0);
         else
@@ -447,7 +522,8 @@ void onToggle(std::string_view, bool enabled) {
 }
 
 void onConfig(std::string_view, std::string_view key, std::string_view value) {
-    if (key == "distance") g_cfgRadius.store(std::clamp(parseInt(value, 2048), 16, 2048));
+    if (key == "fullbright") setFullbright(parseBool(value));
+    else if (key == "distance") g_cfgRadius.store(std::clamp(parseInt(value, 256), 16, 256));
     else if (key == "scan_ymax") g_cfgYMax.store(std::clamp(parseInt(value, 160), 0, 320));
     else if (key == "tracer") g_cfgTracer.store(parseBool(value));
     else
@@ -464,7 +540,8 @@ void registerMenu() {
         .onConfigChanged(onConfig);
     for (int k = 1; k < K_COUNT; ++k)
         builder.config(kKindKey[k], kKindLabel[k], pl::modmenu::ConfigType::Toggle, g_cfgKind[k].load() ? "true" : "false");
-    builder.config("distance", "Distancia maxima (blocos, 2048 = tudo carregado)", pl::modmenu::ConfigType::SliderInt, std::to_string(g_cfgRadius.load()), "16", "2048");
+    builder.config("fullbright", "Fullbright (brilho maximo, sem escuridao)", pl::modmenu::ConfigType::Toggle, g_cfgFullbright.load() ? "true" : "false");
+    builder.config("distance", "Distancia maxima (blocos, 16 a 256)", pl::modmenu::ConfigType::SliderInt, std::to_string(g_cfgRadius.load()), "16", "256");
     builder.config("scan_ymax", "Altura maxima da busca (Y)", pl::modmenu::ConfigType::SliderInt, std::to_string(g_cfgYMax.load()), "0", "320");
     builder.config("tracer", "Tracer", pl::modmenu::ConfigType::Toggle, g_cfgTracer.load() ? "true" : "false");
     const bool ok = builder.registerModule();
@@ -1805,13 +1882,14 @@ void installMod() {
     ck("=== sessao iniciada === base=0x%llx", (unsigned long long)g_base);
     loadStateAndAttributeCrash();
     loadConfig();
-    logf("BetterOres 0.1 alpha. base=0x%llx fim=0x%llx", (unsigned long long)g_base, (unsigned long long)g_end);
+    logf("BetterOres 0.2 alpha. base=0x%llx fim=0x%llx", (unsigned long long)g_base, (unsigned long long)g_end);
     logf("  estado: scancrash=%d drawcrash=%d skipA=%d badmat=%u", g_scanCrash, g_drawCrash, g_skipA, g_badMat);
     {
         std::lock_guard<std::mutex> lock(g_snapMutex);
         g_snap = std::make_shared<const std::vector<Hit>>();
     }
     std::thread(fastSigThread).detach();
+    std::thread(fullbrightResolveThread).detach();
     void* detours[kHooks] = {reinterpret_cast<void*>(&detour<0>), reinterpret_cast<void*>(&detour<1>),
                              reinterpret_cast<void*>(&detour<2>), reinterpret_cast<void*>(&detour<3>),
                              reinterpret_cast<void*>(&detour<4>), reinterpret_cast<void*>(&detourG)};
@@ -1872,10 +1950,18 @@ public:
         if (findLibrary(base, end)) installMod();
         loadConfig();
         registerMenu();
+        {
+            std::lock_guard<std::mutex> lock(g_fbMutex);
+            fbApplyLocked(g_cfgFullbright.load());
+        }
         return true;
     }
 
     bool disable(pl::mod::ModContext&) {
+        {
+            std::lock_guard<std::mutex> lock(g_fbMutex);
+            fbApplyLocked(false);
+        }
         pl::modmenu::unregisterModule(kModuleId);
         return true;
     }
