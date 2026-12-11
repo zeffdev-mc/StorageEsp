@@ -1,4 +1,4 @@
-name: Build StorageEsp
+name: Build
 
 on:
   push:
@@ -9,45 +9,54 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout do mod
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Checkout do preloader-android
-        uses: actions/checkout@v4
+      - name: Setup xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+
+      - uses: nttld/setup-ndk@v1
+        id: ndk
         with:
-          repository: LiteLDev/preloader-android
-          path: preloader-android
-          submodules: recursive
+          ndk-version: r28c
 
-      - name: Ferramentas
+      - name: Build
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build zip
+          xmake f -y -p android -a arm64-v8a -m release --ndk=${{ steps.ndk.outputs.ndk-path }}
+          xmake -y
 
-      - name: Configurar (CMake + NDK, arm64-v8a)
+      - name: Package levipack
         run: |
-          cmake -S . -B build -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a \
-            -DANDROID_PLATFORM=android-26 \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DPRELOADER_ANDROID_ROOT="$GITHUB_WORKSPACE/preloader-android"
+          python3 - <<'PY'
+          import json, struct, zlib, zipfile
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          w = h = 64
+          raw = b"".join(b"\x00" + bytes([40, 120, 200, 255]) * w for _ in range(h))
+          png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                 + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+          manifest = {
+              "type": "preload-native",
+              "name": "StorageEsp",
+              "author": "juju",
+              "description": "ESP de storages (alpha)",
+              "version": "0.1.0",
+              "entry": "libStorageEsp.so",
+              "icon": "icon.png",
+              "overwrite_files": ["icon.png"],
+              "overwrite_folders": []
+          }
+          src = "build/android/arm64-v8a/release/libStorageEsp.so"
+          with zipfile.ZipFile("build/android/arm64-v8a/release/StorageEsp.levipack", "w", zipfile.ZIP_DEFLATED) as z:
+              z.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
+              z.write(src, "libStorageEsp.so")
+              z.writestr("icon.png", png)
+          PY
 
-      - name: Compilar
-        run: cmake --build build --target storageesp
-
-      - name: Empacotar .levipack
-        run: |
-          SO=$(find build -name libstorageesp.so | head -n 1)
-          echo "Biblioteca: $SO"
-          mkdir dist
-          cp manifest.json dist/
-          cp "$SO" dist/
-          cd dist
-          zip StorageEsp.levipack manifest.json libstorageesp.so
-
-      - name: Publicar artefato
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: StorageEsp
-          path: dist/StorageEsp.levipack
+          path: |
+            build/android/arm64-v8a/release/StorageEsp.levipack
+            build/android/arm64-v8a/release/libStorageEsp.so
+          if-no-files-found: error
