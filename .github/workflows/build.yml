@@ -37,26 +37,26 @@ jobs:
                  + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
           manifest = {
               "type": "preload-native",
-              "name": "StorageEsp",
+              "name": "BetterOres",
               "author": "juju",
-              "description": "ESP de storages (alpha)",
-              "version": "0.1.0",
-              "entry": "libStorageEsp.so",
+              "description": "ESP de minérios + Fullbright (alpha)",
+              "version": "0.2.0",
+              "entry": "libBetterOres.so",
               "icon": "icon.png",
               "overwrite_files": ["icon.png"],
               "overwrite_folders": []
           }
-          src = "build/android/arm64-v8a/release/libStorageEsp.so"
-          with zipfile.ZipFile("build/android/arm64-v8a/release/StorageEsp.levipack", "w", zipfile.ZIP_DEFLATED) as z:
-              z.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
-              z.write(src, "libStorageEsp.so")
+          src = "build/android/arm64-v8a/release/libBetterOres.so"
+          with zipfile.ZipFile("build/android/arm64-v8a/release/BetterOres.levipack", "w", zipfile.ZIP_DEFLATED) as z:
+              z.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
+              z.write(src, "libBetterOres.so")
               z.writestr("icon.png", png)
           PY
 
       - uses: actions/upload-artifact@v4
         with:
-          name: StorageEsp
+          name: BetterOres
           path: |
-            build/android/arm64-v8a/release/StorageEsp.levipack
-            build/android/arm64-v8a/release/libStorageEsp.so
+            build/android/arm64-v8a/release/BetterOres.levipack
+            build/android/arm64-v8a/release/libBetterOres.so
           if-no-files-found: error
