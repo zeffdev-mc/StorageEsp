@@ -1,0 +1,8 @@
+{
+  "type": "preload-native",
+  "name": "Storage ESP",
+  "author": "Raff",
+  "version": "0.1.0",
+  "entry": "libstorageesp.so",
+  "minecraft_versions": []
+}
